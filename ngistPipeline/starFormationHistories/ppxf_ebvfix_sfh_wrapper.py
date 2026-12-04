@@ -287,7 +287,7 @@ def plot_ppxf_sfh(pp, x, i, outfig_ppxf, snrCubevar=-99, snrResid=-99,
                    (f", S/N_resid = {snrResid:.1f}")
 
     if len(mean_results) > 0:
-        plotText += (f", Age [Gyr] = {mean_results[0][0]:.2f}, "
+        plotText += (f", Age = {mean_results[0][0]:.2f}, "
                      f"[M/H] = {mean_results[0][1]:.2f}") + \
                     (f", [alpha/Fe] = {mean_results[0][2]:.2f}")
         if EBV is not None:
@@ -454,7 +454,10 @@ def run_ppxf(
     try:
         if len(optimal_template_in) > 1:
 
-            # Normalise galaxy spectra and noise
+            # Normalise galaxy spectra and noise by the median over the whole
+            # LMIN/LMAX range. This is done only once: Step 5 crops the
+            # already-normalised spectrum and does NOT renormalise it over
+            # LMIN_STEP5/LMAX_STEP5.
             median_log_bin_data = np.nanmedian(log_bin_data)
             log_bin_error = log_bin_error / median_log_bin_data
             log_bin_data = log_bin_data / median_log_bin_data
@@ -648,7 +651,8 @@ def run_ppxf(
             gc.collect()
 
             ################ 5 ##################
-            # Fifth step: crop to the Step 5 range (LMIN_STEP5/LMAX_STEP5)
+            # Fifth step: crop to the Step 5 range (LMIN_STEP5/LMAX_STEP5).
+            # log_bin_data is still normalised by the LMIN/LMAX median.
             log_bin_data_sfh = log_bin_data[idx_lam_sfh]
             noise_new_sfh    = noise_new[idx_lam_sfh]
             logLam_sfh       = logLam[idx_lam_sfh]
@@ -718,6 +722,13 @@ def run_ppxf(
         weights = pp.weights.reshape(templates.shape[1:])/pp.weights.sum() # Take from 1D list to nD array (nAges, nMet, nAlpha)
         w_row   = np.array([np.reshape(weights, ncomb)])
 
+        # Age grid for the mean age: < log Age > (default) or < Age >
+        mean_age_def = config["SFH"].get("MEAN_AGE_DEF", "MEANLOGAGE")
+        if mean_age_def == "MEANAGE":
+            age_grid = 10**logAge_grid
+        elif mean_age_def == "MEANLOGAGE":
+            age_grid = logAge_grid
+
         # Plotting output
         if doplot == True:
 
@@ -726,7 +737,7 @@ def run_ppxf(
                                 + "_sfh_bin_"+str(i)+"_step5.pdf"))
 
             # Calculate mean age, metallicity, and alpha of the final fit
-            mean_results_step5 = mean_agemetalalpha(w_row, 10**logAge_grid, metal_grid, alpha_grid, 1)
+            mean_results_step5 = mean_agemetalalpha(w_row, age_grid, metal_grid, alpha_grid, 1)
 
 
             # Step 5 is plotted over the Step 5 range. Pre-clip goodpixels
@@ -777,7 +788,7 @@ def run_ppxf(
             # Calculate mean and error of weights and weighted properties from MC realizations
             w_row_MC_mean         = np.nanmean(w_row_MC, axis=0)
             w_row_MC_err          = (np.nanpercentile(w_row_MC, q=84, axis=0) - np.nanpercentile(w_row_MC, q=16, axis=0))/2
-            mean_results_MC_array = mean_agemetalalpha(w_row_MC, 10**logAge_grid, metal_grid, alpha_grid, nsims)
+            mean_results_MC_array = mean_agemetalalpha(w_row_MC, age_grid, metal_grid, alpha_grid, nsims)
             mean_results_MC_mean  = np.nanmean(mean_results_MC_array, axis=0)
             mean_results_MC_err   = (np.nanpercentile(mean_results_MC_array, q=84, axis=0) - np.nanpercentile(mean_results_MC_array, q=16, axis=0))/2
 
@@ -1087,6 +1098,14 @@ def extractStarFormationHistories(config):
     Args:
     - config: dictionary containing configuration parameters
     """
+
+    # Check that the age definition is set correctly before we begin
+    mean_age_def = config["SFH"].get("MEAN_AGE_DEF", "MEANLOGAGE")
+    if mean_age_def not in ("MEANAGE", "MEANLOGAGE"):
+        raise ValueError(
+            f"Invalid SFH.MEAN_AGE_DEF: {mean_age_def!r}. "
+            "Use MEANAGE or MEANLOGAGE."
+        )
 
     # Read LSF information
     LSF_Data, LSF_Templates = _auxiliary.getLSF(config, "SFH")
@@ -1553,9 +1572,14 @@ def extractStarFormationHistories(config):
         logging.info("There were no problems in the analysis.")
     print("")
 
-    # Calculate mean age, metallicity and alpha
+    # Calculate mean age, metallicity and alpha, default is < log Age > unless called otherwise
+    if mean_age_def == "MEANAGE":
+        age_grid = 10**logAge_grid
+    elif mean_age_def == "MEANLOGAGE":
+        age_grid = logAge_grid
+
     mean_results = mean_agemetalalpha(
-        w_row, 10**logAge_grid, metal_grid, alpha_grid, nbins
+        w_row, age_grid, metal_grid, alpha_grid, nbins
     )
 
     # Save to file
@@ -1596,13 +1620,17 @@ def extractStarFormationHistories(config):
     )
 
     # Clean up the memmaps (after save_sfh, which still reads bin_data)
+    # Only close arrays that actually hold an open memory map (as in
+    # ppxf_sfh_wrapper v7.6.19), so a missing map does not crash the cleanup
     if config["GENERAL"]["PARALLEL"] == True:
-        templates._mmap.close()
-        bin_data._mmap.close()
-        noise._mmap.close()
-
+        arrays_to_close = [templates, bin_data, noise]
         if config["SFH"]["OPT_TEMP"] != "default":
-            optimal_template_comb._mmap.close()
+            arrays_to_close.append(optimal_template_comb)
+
+        for arr in arrays_to_close:
+            mm = getattr(arr, "_mmap", None)
+            if mm is not None:
+                mm.close()
 
         shutil.rmtree(memmap_folder)
 
