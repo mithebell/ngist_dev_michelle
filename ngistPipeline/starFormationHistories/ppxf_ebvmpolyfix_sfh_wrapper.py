@@ -622,7 +622,7 @@ def run_ppxf(
                 vsyst=0,
                 degree=-1,
                 mdegree=mdeg,
-                regul=regul,
+                regul=0,
                 fixed=fixed,
                 linear=linear_only,
                 lam=np.exp(logLam),
