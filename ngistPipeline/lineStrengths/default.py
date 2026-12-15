@@ -25,7 +25,7 @@ PURPOSE:
   measurement routines of Kuntschner et al. 2006
   (ui.adsabs.harvard.edu/?#abs/2006MNRAS.369..497K) and their conversion to
   single stellar population equivalent population properties with the MCMC
-  algorithm of Martin-Navaroo et al. 2018
+  algorithm of Martín-Navarro et al. 2018
   (ui.adsabs.harvard.edu/#abs/2018MNRAS.475.3700M).
 """
 
@@ -50,7 +50,7 @@ def run_ls(
     """
     Calls a Python version of the line strength measurement routine of
     Kuntschner et al. 2006 (ui.adsabs.harvard.edu/?#abs/2006MNRAS.369..497K),
-    and if required, the MCMC algorithm from Martin-Navaroo et al. 2018
+    and if required, the MCMC algorithm from Martín-Navarro et al. 2018
     (ui.adsabs.harvard.edu/#abs/2018MNRAS.475.3700M) to determine SSP
     properties.
 
@@ -72,15 +72,38 @@ def run_ls(
     MCMC (bool): Flag for using MCMC algorithm
 
     Returns:
-    tuple: A tuple of indices, errors, vals, and percentiles
+    tuple: (indices, errors, vals, percentiles, mc_chains) if MCMC is True,
+           otherwise (indices, errors, mc_chains). On failure, the same
+           number of NaN values is returned.
     """
-    # Display progress bar
-    # printStatus.progressBar(i, nbins, barLength=50)
+
     nindex = len(index_names)
 
     try:
+        plot_flag = 0
+        plot_corner = False
+
+        resolution = config["LS"].get("_CURRENT_RESOLUTION", "ORIGINAL")
+        if resolution == "ADAPTED":
+            plot_bins = config["LS"].get("PLOT", False)
+            if plot_bins is True:
+                plot_flag = 1
+                plot_corner = True
+            elif isinstance(plot_bins, int) and i < plot_bins:
+                plot_flag = 1
+                plot_corner = True
+            elif isinstance(plot_bins, list) and i in plot_bins:
+                plot_flag = 1
+                plot_corner = True
+
+        corner_dir = config["GENERAL"]["OUTPUT"]
+        plot_dir = os.path.join(config["GENERAL"]["OUTPUT"], "Fig_LS")
+
+        if plot_flag == 1:
+            logging.info(f"Plotting enabled for bin {i}")
+
         # Measure the LS indices
-        names, indices, errors = lsindex.lsindex(
+        names, indices, errors, mc_chains = lsindex.lsindex(
             wave,
             spec,
             espec,
@@ -88,7 +111,10 @@ def run_ls(
             lickfile,
             sims=config["LS"]["MC_LS"],
             z_err=redshift[1],
-            plot=0,
+            plot=plot_flag,
+            plot_dir=plot_dir,
+            bin_id=i,
+            run_id=config["GENERAL"]["RUN_ID"],
         )
 
         # Get the indices in consideration
@@ -96,16 +122,11 @@ def run_ls(
         error = np.zeros(nindex)
         for o in range(nindex):
             idx = np.where(names == index_names[o])[0]
-            data[o] = indices[idx]
-            error[o] = errors[idx]
+            data[o] = indices[idx[0]]
+            error[o] = errors[idx[0]]
 
         if MCMC == True:
-            # Run the conversion of LS indices to SSP properties
-            vals = np.zeros(len(labels) * 3 + 2)
-            chains = np.zeros(
-                (int(config["LS"]["NWALKER"] * config["LS"]["NCHAIN"] / 2), len(labels))
-            )
-            vals[:], chains[:, :] = ssppop.ssppop_fitting(
+            vals, chains = ssppop.ssppop_fitting(
                 data,
                 error,
                 model_indices,
@@ -114,25 +135,29 @@ def run_ls(
                 labels,
                 config["LS"]["NWALKER"],
                 config["LS"]["NCHAIN"],
-                False,
+                plot_corner,
                 0,
                 i,
                 nbins,
-                "",
+                corner_dir,
+                index_names=index_names,
             )
 
             percentiles = np.percentile(chains, np.arange(101), axis=0)
 
-            return (indices, errors, vals, percentiles)
+            return (indices, errors, vals, percentiles, mc_chains)
 
         elif MCMC == False:
-            return (indices, errors)
+            return (indices, errors, mc_chains)
 
-    except:
+    except Exception as e:
+        import traceback
+        logging.warning(f"run_ls failed for bin {i}: {e}")
+        logging.warning(traceback.format_exc())
         if MCMC == True:
-            return (np.nan, np.nan, np.nan, np.nan)
+            return (np.nan, np.nan, np.nan, np.nan, np.nan)
         elif MCMC == False:
-            return (np.nan, np.nan)
+            return (np.nan, np.nan, np.nan)
 
 
 def save_ls(
@@ -145,6 +170,7 @@ def save_ls(
     MCMC,
     totalFWHM_flag,
     config,
+    mc_chains=None,
     vals=None,
     percentile=None,
 ):
@@ -183,9 +209,9 @@ def save_ls(
 
     ndim = len(names)
     for i in range(ndim):
-        if np.any(np.isnan(ls_indices[:, i])) == False:
+        if not np.all(np.isnan(ls_indices[:, i])):
             cols.append(fits.Column(name=names[i], format="D", array=ls_indices[:, i]))
-        if np.any(np.isnan(ls_errors[:, i])) == False:
+        if not np.all(np.isnan(ls_errors[:, i])):
             cols.append(
                 fits.Column(name="ERR_" + names[i], format="D", array=ls_errors[:, i])
             )
@@ -194,6 +220,7 @@ def save_ls(
     lsHDU.name = "LS_DATA"
 
     # Extension 2: Table HDU with percentiles
+    percentilesHDU = None
     if MCMC == True:
         cols = []
         nparam = len(labels)
@@ -206,13 +233,36 @@ def save_ls(
                 )
             )
         percentilesHDU = fits.BinTableHDU.from_columns(fits.ColDefs(cols))
-        percentilesHDU.anem = "PERCENTILES"
+        percentilesHDU.name = "PERCENTILES"
+
+    # Extension 3: Table HDU with MC chains
+    mcChainsHDU = None
+    if mc_chains is not None and mc_chains.shape[2] > 0:
+        cols_mc = []
+        for i in range(len(names)):
+            if not np.all(np.isnan(mc_chains[:, i, :])):
+                cols_mc.append(
+                    fits.Column(
+                        name=names[i] + "_MC",
+                        format=str(mc_chains.shape[2]) + "D",
+                        array=mc_chains[:, i, :]
+                    )
+                )
+        if len(cols_mc) > 0:
+            mcChainsHDU = fits.BinTableHDU.from_columns(fits.ColDefs(cols_mc))
+            mcChainsHDU.name = "MC_CHAINS"
 
     # Create HDUList
     if MCMC == False:
-        HDUList = fits.HDUList([priHDU, lsHDU])
+        if mcChainsHDU is not None:
+            HDUList = fits.HDUList([priHDU, lsHDU, mcChainsHDU])
+        else:
+            HDUList = fits.HDUList([priHDU, lsHDU])
     elif MCMC == True:
-        HDUList = fits.HDUList([priHDU, lsHDU, percentilesHDU])
+        if mcChainsHDU is not None:
+            HDUList = fits.HDUList([priHDU, lsHDU, percentilesHDU, mcChainsHDU])
+        else:
+            HDUList = fits.HDUList([priHDU, lsHDU, percentilesHDU])
 
     # Write HDU list to file
     HDUList.writeto(outfits, overwrite=True)
@@ -260,6 +310,42 @@ def saveCleanedLinearSpectra(spec, espec, wave, npix, config):
 
     printStatus.updateDone(
         "Writing: " + config["GENERAL"]["RUN_ID"] + "_ls_cleaned_linear.fits"
+    )
+    logging.info("Wrote: " + outfits)
+
+
+def saveConvolvedLinearSpectra(spec, espec, wave, npix, config):
+    """Save emission-subtracted, linearly binned, convolved spectra to disk."""
+    outfits = (
+        os.path.join(config["GENERAL"]["OUTPUT"], config["GENERAL"]["RUN_ID"])
+        + "_ls_convolved_linear.fits"
+    )
+    printStatus.running(
+        "Writing: " + config["GENERAL"]["RUN_ID"] + "_ls_convolved_linear.fits"
+    )
+
+    # Primary HDU
+    priHDU = fits.PrimaryHDU()
+
+    # Extension 1: Table HDU with convolved, linear spectra
+    cols = []
+    cols.append(fits.Column(name="SPEC", format=str(npix) + "D", array=spec))
+    cols.append(fits.Column(name="ESPEC", format=str(npix) + "D", array=espec))
+    dataHDU = fits.BinTableHDU.from_columns(fits.ColDefs(cols))
+    dataHDU.name = "CONVOLVED_SPECTRA"
+
+    # Extension 2: Table HDU with wave
+    cols = []
+    cols.append(fits.Column(name="LAM", format="D", array=wave))
+    logLamHDU = fits.BinTableHDU.from_columns(fits.ColDefs(cols))
+    logLamHDU.name = "LAM"
+
+    # Create HDU list and write to file
+    HDUList = fits.HDUList([priHDU, dataHDU, logLamHDU])
+    HDUList.writeto(outfits, overwrite=True)
+
+    printStatus.updateDone(
+        "Writing: " + config["GENERAL"]["RUN_ID"] + "_ls_convolved_linear.fits"
     )
     logging.info("Wrote: " + outfits)
 
@@ -326,11 +412,13 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
     Returns:
         None
     """
-    # Run MCMC only on the indices measured from convoluted spectra
+    # Run MCMC only on the indices measured from convolved spectra
     if config["LS"]["TYPE"] == "SPP" and RESOLUTION == "ADAPTED":
         MCMC = True
     else:
         MCMC = False
+
+    config["LS"]["_CURRENT_RESOLUTION"] = RESOLUTION
 
     # Read LSF information
     LSF_Data, LSF_Templates = _auxiliary.getLSF(config, "LS")
@@ -436,6 +524,7 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
         espec = np.array(hdu[1].data.ESPEC)
         wave = np.array(hdu[2].data.LAM)
         nbins = spec.shape[0]
+        npix = spec.shape[1]
 
     # Read PPXF results
     ppxf_data = fits.open(
@@ -495,6 +584,7 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
         printStatus.updateDone(
             "Broadening the spectra to LIS resolution", progressbar=False
         )
+        saveConvolvedLinearSpectra(spec, espec, wave, npix, config)
 
     # Get indices that are considered in SSP-conversion
     idx = np.where(tab["spp"] == 1)[0]
@@ -511,11 +601,14 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
         model_indices, params, tri, labels = "dummy", "dummy", "dummy", "dummy"
 
     # Arrays to store results
-    ls_indices = np.zeros((nbins, len(names)))
-    ls_errors = np.zeros((nbins, len(names)))
+    ls_indices = np.full((nbins, len(names)), np.nan)
+    ls_errors = np.full((nbins, len(names)), np.nan)
+    mc_chains_all = np.full((nbins, len(names), config["LS"]["MC_LS"]), np.nan)
+    vals = None
+    percentile = None
     if MCMC == True:
-        vals = np.zeros((nbins, len(labels) * 3 + 2))
-        percentile = np.zeros((nbins, 101, len(labels)))
+        vals = np.full((nbins, len(labels) * 3 + 2), np.nan)
+        percentile = np.full((nbins, 101, len(labels)), np.nan)
 
     # Run LS Measurements
     start_time = time.time()
@@ -592,9 +685,10 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
         ppxf_tmp = [result for chunk_results in ppxf_tmp for result in chunk_results]
 
         for i in range(0, nbins):
-            ls_indices[i, :], ls_errors[i, :], *extra = ppxf_tmp[i]
             if MCMC == True:
-                vals[i, :], percentile[i, :, :] = extra
+                ls_indices[i, :], ls_errors[i, :], vals[i, :], percentile[i, :, :], mc_chains_all[i, :, :] = ppxf_tmp[i]
+            else:
+                ls_indices[i, :], ls_errors[i, :], mc_chains_all[i, :, :] = ppxf_tmp[i]
 
         printStatus.updateDone(
             "Running lineStrengths in parallel mode", progressbar=False
@@ -604,13 +698,21 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
         printStatus.running("Running lineStrengths in serial mode")
         logging.info("Running lineStrengths in serial mode")
 
+        if 'DEBUG_BIN' in config["LS"] and config["LS"]["DEBUG_BIN"] is not False:
+            runbin = config["LS"]["DEBUG_BIN"]
+            printStatus.running("Running lineStrengths in debug mode on bins: " + str(runbin))
+            logging.info("Running lineStrengths in debug mode on bins: " + str(runbin))
+        else:
+            runbin = np.arange(0, nbins)
+
         if MCMC == True:
-            for i in range(nbins):
+            for i in runbin:
                 (
                     ls_indices[i, :],
                     ls_errors[i, :],
                     vals[i, :],
                     percentile[i, :, :],
+                    mc_chains_all[i, :, :],
                 ) = run_ls(
                     wave,
                     spec[i, :],
@@ -629,8 +731,8 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
                     MCMC,
                 )
         elif MCMC == False:
-            for i in range(nbins):
-                ls_indices[i, :], ls_errors[i, :] = run_ls(
+            for i in runbin:
+                ls_indices[i, :], ls_errors[i, :], mc_chains_all[i, :, :] = run_ls(
                     wave,
                     spec[i, :],
                     espec[i, :],
@@ -678,36 +780,27 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
     print("")
 
     # Save Results
-    if MCMC == True:
-        save_ls(
-            names,
-            ls_indices,
-            ls_errors,
-            index_names,
-            labels,
-            RESOLUTION,
-            MCMC,
-            totalFWHM_flag,
-            config,
-            vals=vals,
-            percentile=percentile,
-        )
-    elif MCMC == False:
-        save_ls(
-            names,
-            ls_indices,
-            ls_errors,
-            index_names,
-            labels,
-            RESOLUTION,
-            MCMC,
-            totalFWHM_flag,
-            config,
-        )
+    save_ls(
+        names,
+        ls_indices,
+        ls_errors,
+        index_names,
+        labels,
+        RESOLUTION,
+        MCMC,
+        totalFWHM_flag,
+        config,
+        mc_chains=mc_chains_all,
+        vals=vals if MCMC else None,
+        percentile=percentile if MCMC else None,
+    )
 
     # Repeat analysis with adapted spectral resolution
     if RESOLUTION == "ORIGINAL":
         measureLineStrengths(config, RESOLUTION="ADAPTED")
+        # Convert DEBUG_BIN to string for FITS header after both passes complete
+        if 'DEBUG_BIN' in config["LS"] and config["LS"]["DEBUG_BIN"] is not False:
+            config["LS"]["DEBUG_BIN"] = str(config["LS"]["DEBUG_BIN"])
 
     # Return
     return None

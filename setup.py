@@ -29,7 +29,7 @@ setup(name='ngistPipeline',
       packages=find_packages(),
       install_requires=[
         'astropy',
-        'numpy',
+        'numpy>=2.0',
         'scipy',
         'matplotlib',
         'spectral-cube',
@@ -44,8 +44,10 @@ setup(name='ngistPipeline',
         'vorbin',
         'plotbin',
         'powerbin',
+        'corner',
+        'emcee>=3',
       ],
-      python_requires='>=3.6',
+      python_requires='>=3.9',
       entry_points={
         'console_scripts': [
             'ngistPipeline        = ngistPipeline.MainPipeline:main'
