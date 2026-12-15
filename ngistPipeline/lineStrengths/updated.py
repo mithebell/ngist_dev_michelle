@@ -22,10 +22,23 @@ PURPOSE:
   interface between the pipeline and the integral line strength measurement
   routine (lsindex_spec_updated), and their conversion to single stellar
   population equivalent population properties with the updated MCMC algorithm
-  of Martin-Navaroo et al. 2018 (ui.adsabs.harvard.edu/#abs/2018MNRAS.475.3700M).
+  of Martín-Navarro et al. 2018 (ui.adsabs.harvard.edu/#abs/2018MNRAS.475.3700M).
 """
 
 def calculate_minimisation_diagnostics(ls_indices, names, model_indices, params, config, index_names):
+    """
+    Finds the closest model grid point for each bin using Hbeta_o, Fe5270 and
+    Mgb. For each index, the difference between model and observed value is
+    divided by the full range of that index in the grid, and the three are
+    added in quadrature. The grid point with the smallest total is chosen.
+
+    Returns:
+    tuple: (min_params, min_residuals, min_indices) with the grid parameters,
+           the residual and the model row of the best grid point for each bin.
+           All NaN (and -1 for min_indices) if a bin has a NaN index or if
+           any of the three indices is missing.
+    """
+
     target_indices = ['Hbeta_o', 'Fe5270', 'Mgb']
     obs_indices_positions = []
     found_indices = []
@@ -75,7 +88,7 @@ def calculate_minimisation_diagnostics(ls_indices, names, model_indices, params,
         mgb_res   = np.abs((model_indices_3[:, 2] - obs[2]) / np.ptp(model_indices_3[:, 2]))
         quad_residual = np.sqrt(hbeta_res**2 + fe_res**2 + mgb_res**2)
 
-        min_idx = np.argmin(quad_residual)
+        min_idx = np.nanargmin(quad_residual)
         min_params[i, :]  = params[min_idx, :]
         min_residuals[i]  = quad_residual[min_idx]
         min_indices[i]    = min_idx
@@ -104,7 +117,7 @@ def run_ls(
     """
     Calls the integral-based line strength measurement routine
     (lsindex_spec_updated, Michelle Ding Jan 2026), and if required, the
-    updated MCMC algorithm from Martin-Navaroo et al. 2018
+    updated MCMC algorithm from Martín-Navarro et al. 2018
     (ui.adsabs.harvard.edu/#abs/2018MNRAS.475.3700M) to determine SSP
     properties. Supports EW and MCMC corner plots, and uses a minimisation
     solution as the MCMC walker initialisation point.
@@ -171,8 +184,8 @@ def run_ls(
         error = np.zeros(nindex)
         for o in range(nindex):
             idx = np.where(names == index_names[o])[0]
-            data[o] = indices[idx]
-            error[o] = errors[idx]
+            data[o] = indices[idx[0]]
+            error[o] = errors[idx[0]]
 
         if MCMC == True:
             # Use minimisation solution (Hbeta_o, Fe5270, Mgb) as p0_centre if possible
@@ -189,7 +202,7 @@ def run_ls(
                     fe_res    = np.abs((model_3[:, 1] - obs_3[1]) / np.ptp(model_3[:, 1]))
                     mgb_res   = np.abs((model_3[:, 2] - obs_3[2]) / np.ptp(model_3[:, 2]))
                     quad_res  = np.sqrt(hbeta_res**2 + fe_res**2 + mgb_res**2)
-                    p0_centre = params[np.argmin(quad_res), :]
+                    p0_centre = params[np.nanargmin(quad_res), :]
                 else:
                     p0_centre = None
             else:
@@ -317,7 +330,7 @@ def save_ls(
 
     # Extension 3: Table HDU with MC chains
     mcChainsHDU = None 
-    if mc_chains is not None:
+    if mc_chains is not None and mc_chains.shape[2] > 0:
         cols_mc = []
         ndim = len(names)
         for i in range(ndim):
@@ -407,7 +420,7 @@ def saveConvolvedLinearSpectra(spec, espec, wave, npix, config):
     # Primary HDU
     priHDU = fits.PrimaryHDU()
 
-    # Extension 1: Table HDU with cleaned, linear spectra
+    # Extension 1: Table HDU with convolved, linear spectra
     cols = []
     cols.append(fits.Column(name="SPEC", format=str(npix) + "D", array=spec))
     cols.append(fits.Column(name="ESPEC", format=str(npix) + "D", array=espec))
@@ -495,7 +508,7 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
     Returns:
         None
     """
-    # Run MCMC only on the indices measured from convoluted spectra
+    # Run MCMC only on the indices measured from convolved spectra
     if config["LS"]["TYPE"] == "SPP" and RESOLUTION == "ADAPTED":
         MCMC = True
     else:
@@ -664,14 +677,14 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
         model_indices, params, tri, labels = "dummy", "dummy", "dummy", "dummy"
 
     # Arrays to store results
-    ls_indices = np.zeros((nbins, len(names)))
-    ls_errors = np.zeros((nbins, len(names)))
-    mc_chains_all = np.zeros((nbins, len(names), config["LS"]["MC_LS"]))
+    ls_indices = np.full((nbins, len(names)), np.nan)
+    ls_errors = np.full((nbins, len(names)), np.nan)
+    mc_chains_all = np.full((nbins, len(names), config["LS"]["MC_LS"]), np.nan)
     vals = None
     percentile = None
     if MCMC == True:
-        vals = np.zeros((nbins, len(labels) * 3 + 2))
-        percentile = np.zeros((nbins, 101, len(labels)))
+        vals = np.full((nbins, len(labels) * 3 + 2), np.nan)
+        percentile = np.full((nbins, 101, len(labels)), np.nan)
 
     # Run LS Measurements
     start_time = time.time()
@@ -828,19 +841,10 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
     print("")
 
     min_params, min_residuals = None, None
-    if config["LS"]["TYPE"] == "SPP":
-        if isinstance(model_indices, str) and model_indices == "dummy":
-            modelfile = os.path.join(
-                config["GENERAL"]["TEMPLATE_DIR"], config["LS"]["SPP_FILE"]
-            )
-            model_indices, params, tri, labels = ssppop.load_models(
-                modelfile, index_names
-            )
-            logging.info(
-                "Loading LIS templates for minimisation diagnostics: " + modelfile
-            )
-
-        min_params, min_residuals, _ = calculate_minimisation_diagnostics(ls_indices, names, model_indices, params, config, index_names)
+    if MCMC == True:
+        min_params, min_residuals, _ = calculate_minimisation_diagnostics(
+            ls_indices, names, model_indices, params, config, index_names
+        )
 
     save_ls(
         names,
@@ -866,7 +870,4 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
         if 'DEBUG_BIN' in config["LS"] and config["LS"]["DEBUG_BIN"] is not False:
             config["LS"]["DEBUG_BIN"] = str(config["LS"]["DEBUG_BIN"])
 
-    return None
-
-    # Return
     return None

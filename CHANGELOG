@@ -6,6 +6,25 @@
 ------------------------------------------------------------------------------------------
 VERSION    DATE          DESCRIPTION
 ------------------------------------------------------------------------------------------
+V7.6.20     2026-12-15 FIXED: The LS module failed on recent numpy versions due to
+		    array to scalar conversions. The PERCENTILES extension was misnamed. Index
+		    columns are now only dropped if all bins are NaN. Errors in individual bins
+		    are logged with a traceback instead of being silently replaced by NaN. In
+		    ssppop_fitting, missing imports were added, points outside the model grid
+		    are now rejected, and a single bad index error no longer makes the
+		    likelihood flat.
+		    CHANGED: The MCMC now uses differential evolution moves, restarts the
+		    walkers after a short pre run, and sets the burn in from the autocorrelation
+		    time. Model grids with a single alpha value are fitted in 2D. Flag now checks
+		    all parameters, including alpha. Requires numpy>=2.0, emcee>=3 and
+		    Python>=3.9.
+		    ADDED: LS keyword PLOT (True, a number of bins, or a list of BIN_IDs) to
+		    save index and MCMC plots to Fig_LS/, and DEBUG_BIN to run selected bins in
+		    serial mode. MC_CHAINS extension and _ls_convolved_linear.fits output. New
+		    LS METHOD 'updated', which measures indices by integration and starts the
+		    MCMC walkers from a nearest grid point fit to Hbeta_o, Fe5270 and Mgb
+		    (saved as MIN_* columns).
+
 V7.6.19     2026-11-11 FIXED: In the alphaMC template reader, templates sorted for the 
 		    SFH module were not convolved to match the instrumental resolution. Thanks to 
 		    Michelle Ding for identifying this issue. FIXED: Memory-mapped array cleanup 

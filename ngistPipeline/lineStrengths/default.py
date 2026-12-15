@@ -25,7 +25,7 @@ PURPOSE:
   measurement routines of Kuntschner et al. 2006
   (ui.adsabs.harvard.edu/?#abs/2006MNRAS.369..497K) and their conversion to
   single stellar population equivalent population properties with the MCMC
-  algorithm of Martin-Navaroo et al. 2018
+  algorithm of Martín-Navarro et al. 2018
   (ui.adsabs.harvard.edu/#abs/2018MNRAS.475.3700M).
 """
 
@@ -50,7 +50,7 @@ def run_ls(
     """
     Calls a Python version of the line strength measurement routine of
     Kuntschner et al. 2006 (ui.adsabs.harvard.edu/?#abs/2006MNRAS.369..497K),
-    and if required, the MCMC algorithm from Martin-Navaroo et al. 2018
+    and if required, the MCMC algorithm from Martín-Navarro et al. 2018
     (ui.adsabs.harvard.edu/#abs/2018MNRAS.475.3700M) to determine SSP
     properties.
 
@@ -72,10 +72,11 @@ def run_ls(
     MCMC (bool): Flag for using MCMC algorithm
 
     Returns:
-    tuple: A tuple of indices, errors, vals, and percentiles
+    tuple: (indices, errors, vals, percentiles, mc_chains) if MCMC is True,
+           otherwise (indices, errors, mc_chains). On failure, the same
+           number of NaN values is returned.
     """
-    # Display progress bar
-    # printStatus.progressBar(i, nbins, barLength=50)
+
     nindex = len(index_names)
 
     try:
@@ -121,8 +122,8 @@ def run_ls(
         error = np.zeros(nindex)
         for o in range(nindex):
             idx = np.where(names == index_names[o])[0]
-            data[o] = indices[idx]
-            error[o] = errors[idx]
+            data[o] = indices[idx[0]]
+            error[o] = errors[idx[0]]
 
         if MCMC == True:
             vals, chains = ssppop.ssppop_fitting(
@@ -139,6 +140,7 @@ def run_ls(
                 i,
                 nbins,
                 corner_dir,
+                index_names=index_names,
             )
 
             percentiles = np.percentile(chains, np.arange(101), axis=0)
@@ -235,7 +237,7 @@ def save_ls(
 
     # Extension 3: Table HDU with MC chains
     mcChainsHDU = None
-    if mc_chains is not None:
+    if mc_chains is not None and mc_chains.shape[2] > 0:
         cols_mc = []
         for i in range(len(names)):
             if not np.all(np.isnan(mc_chains[:, i, :])):
@@ -410,7 +412,7 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
     Returns:
         None
     """
-    # Run MCMC only on the indices measured from convoluted spectra
+    # Run MCMC only on the indices measured from convolved spectra
     if config["LS"]["TYPE"] == "SPP" and RESOLUTION == "ADAPTED":
         MCMC = True
     else:
@@ -599,14 +601,14 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
         model_indices, params, tri, labels = "dummy", "dummy", "dummy", "dummy"
 
     # Arrays to store results
-    ls_indices = np.zeros((nbins, len(names)))
-    ls_errors = np.zeros((nbins, len(names)))
-    mc_chains_all = np.zeros((nbins, len(names), config["LS"]["MC_LS"]))
+    ls_indices = np.full((nbins, len(names)), np.nan)
+    ls_errors = np.full((nbins, len(names)), np.nan)
+    mc_chains_all = np.full((nbins, len(names), config["LS"]["MC_LS"]), np.nan)
     vals = None
     percentile = None
     if MCMC == True:
-        vals = np.zeros((nbins, len(labels) * 3 + 2))
-        percentile = np.zeros((nbins, 101, len(labels)))
+        vals = np.full((nbins, len(labels) * 3 + 2), np.nan)
+        percentile = np.full((nbins, 101, len(labels)), np.nan)
 
     # Run LS Measurements
     start_time = time.time()
@@ -796,6 +798,7 @@ def measureLineStrengths(config, RESOLUTION="ORIGINAL"):
     # Repeat analysis with adapted spectral resolution
     if RESOLUTION == "ORIGINAL":
         measureLineStrengths(config, RESOLUTION="ADAPTED")
+        # Convert DEBUG_BIN to string for FITS header after both passes complete
         if 'DEBUG_BIN' in config["LS"] and config["LS"]["DEBUG_BIN"] is not False:
             config["LS"]["DEBUG_BIN"] = str(config["LS"]["DEBUG_BIN"])
 

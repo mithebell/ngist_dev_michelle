@@ -11,7 +11,7 @@ from joblib import Parallel, delayed
 import matplotlib.pyplot as plt
 import h5py
 import numpy
-import scipy.spatial.qhull as qhull
+from scipy.spatial import Delaunay
 from astropy.io import fits
 
 
@@ -24,25 +24,30 @@ from astropy.io import fits
 #   - Auto-detects single-alpha model files and fits in 2D (age, metallicity)
 #     rather than 3D
 #   - Supports minimisation-based walker initialisation via p0_centre
-#   - NaN-safe chi2 and likelihood computation
-#   - Improved MCMC chain and corner plots (Michelle Ding, Jan 2026)
+#   - Differential-evolution moves, with walkers restarted around the best
+#     sample of a short pre-run
+#   - Burn-in and thinning from the autocorrelation time
+#   - Points outside the model triangulation are rejected
+#   - NaN-safe chi2 and likelihood computation (bad indices are masked)
+#   - Boundary flag checks all parameters (2% of each parameter's range)
+#   - Improved MCMC best-fit, chain and corner plots
 #
 # Jesus Falcon-Barroso, IAC, June 2016 (original)
 # Updated by Michelle Ding, Jan 2026
 # ===============================================================================
 def load_data(datafile, index_names):
-    ## Loading the FITS table with observed values
+    # Loading the FITS table with observed values
     hdu = fits.open(datafile)
     data = hdu[1].data
 
-    ## Finding unique Voronoi bin values
+    # Finding unique bin values
     u, ibins = numpy.unique(data.field("BIN_ID"), return_index=True)
     u, ispax = numpy.unique(data.field("BIN_ID"), return_inverse=True)
     nspax = len(ispax)
     nbins = len(ibins)
     nindex = len(index_names)
 
-    ## Creating array of observed indices
+    # Creating array of observed indices
     obs_indices = numpy.zeros([nbins, nindex])
     err_indices = numpy.zeros([nbins, nindex])
     for i in range(nindex):
@@ -51,7 +56,7 @@ def load_data(datafile, index_names):
         tmp = data.field("D" + index_names[i])
         err_indices[:, i] = tmp[ibins]
 
-    ## Creating structure with extra info
+    # Creating structure with extra info
     struct = {
         "X": data.field("X"),
         "Y": data.field("Y"),
@@ -69,19 +74,19 @@ def load_data(datafile, index_names):
 
 # ===============================================================================
 def load_models(modelfile, index_names):
-    ## Loading the FITS table with observed values
+    # Loading the FITS table with model predictions
     hdu = fits.open(modelfile)
     model = hdu[1].data
     nmodels = len(model.field(index_names[0]))
     nindex = len(index_names)
 
-    ## Creating array of observed indices
+    # Creating array of model indices
     model_indices = numpy.zeros([nmodels, nindex])
     for i in range(nindex):
         tmp = model.field(index_names[i])
         model_indices[:, i] = tmp
 
-    ## Creating the triangulation array
+    # Creating the triangulation array
     alpha_vals = model.field("ALPHA")
     n_unique_alpha = len(numpy.unique(alpha_vals))
     single_alpha = (n_unique_alpha == 1)
@@ -99,7 +104,7 @@ def load_models(modelfile, index_names):
         params[:, 2] = alpha_vals
         labels = ["AGE", "METAL", "ALPHA"]
 
-    tri = qhull.Delaunay(params, qhull_options="QJ")
+    tri = Delaunay(params, qhull_options="QJ")
 
     return model_indices, params, tri, labels
 
@@ -141,8 +146,6 @@ def printProgress(
 
 # ==============================================================================
 def interp_weights(xyz, uvw, tri):
-    # Creates a Delaunay triangulation and finds the vertices and weights of
-    # points around a given location in parameter space
 
     d = len(uvw[0, :])
     simplex = tri.find_simplex(uvw)
@@ -171,12 +174,13 @@ def lnprior(par, model_pars):
 def compute_indices(par, data, model_indices, params, tri):
     input_pt = numpy.array(par, ndmin=2)
     simplex = tri.find_simplex(input_pt)
+    # Outside the model triangulation: return NaN so lnprob gives -inf
     if simplex[0] == -1:
         return numpy.full(len(data), numpy.nan)
     vtx, wts = interp_weights(params, input_pt, tri)
     outindices = numpy.zeros(len(data))
     for i in range(len(model_indices[0, :])):
-        outindices[i] = interpolate(model_indices[:, i], vtx, wts)
+        outindices[i] = interpolate(model_indices[:, i], vtx, wts)[0]
     return outindices
 
 
@@ -251,12 +255,12 @@ def ssppop_fitting(
     )
 
     # Restart walkers at the highest log likelihood sample after initial steps
-    n_initial = max(100, int(0.1 * nchain)) # 10% of the number of chains
+    n_initial = max(100, int(0.1 * nchain))
     sampler.run_mcmc(p0, n_initial, progress=False)
     lp_initial = sampler.get_log_prob()
     ibest = numpy.unravel_index(numpy.nanargmax(lp_initial), lp_initial.shape)
     best_initial = sampler.get_chain()[ibest]
-    reinit_scale = 0.001 * param_range
+    reinit_scale = 0.01 * param_range  # restart ball around 1% of each parameter's grid range
     p0 = []
     for _ in range(nwalkers):
         for _ in range(1000):
@@ -300,7 +304,7 @@ def ssppop_fitting(
         thin = 1
         good_samples = sampler.get_chain(discard=burnin, thin=thin, flat=True)
 
-    # If desired, plot MCMC chain and corner plot
+    # If desired, plot the best fit, MCMC chains and corner plot
     if plot == True and outdir is not None:
         mcmc_dir = os.path.join(outdir, "Fig_LS", "MCMC")
         os.makedirs(mcmc_dir, exist_ok=True)
@@ -403,7 +407,7 @@ def ssppop_fitting(
         outpars[3 * i + 1] = numpy.percentile(good_samples[:, i], 16) - outpars[3 * i]
         outpars[3 * i + 2] = numpy.percentile(good_samples[:, i], 84) - outpars[3 * i]
 
-    # Computing the chi2
+    # lnP at the median parameters
     out_indices = compute_indices(
         [outpars[i * 3] for i in range(ndim)], data, model_indices, params, tri
     )
@@ -414,7 +418,7 @@ def ssppop_fitting(
         inv_sigma2 = 1.0 / error[good]**2
         outpars[3 * ndim] = -0.5 * numpy.sum((data[good] - out_indices[good]) ** 2 * inv_sigma2 - numpy.log(inv_sigma2))
 
-    # Flag cases where solution is close to a boundary of parameter space
+    # Flag = 0 if the median of any parameter is within 2% of the grid edge, otherwise 1
     outpars[3 * ndim + 1] = 1
     boundary_fraction = 0.02
     for i in range(ndim):
@@ -434,7 +438,7 @@ if __name__ == "__main__":
     warnings.filterwarnings("ignore")
 
     # Capturing the command line arguments
-    parser = optparse.OptionParser(usage="%prog -c cfile -nc ncores")
+    parser = optparse.OptionParser(usage="%prog -d datafile -m modelfile -i indices -n ncores -w nwalkers -k nchain -p plot -v verbose")
     parser.add_option(
         "-d",
         "--data",
@@ -489,7 +493,7 @@ if __name__ == "__main__":
         dest="plot",
         type="int",
         default=0,
-        help="Switch to plot (or not the chain and corner plot",
+        help="Switch to plot (or not) the chain and corner plot",
     )
     parser.add_option(
         "-v",
@@ -544,6 +548,10 @@ if __name__ == "__main__":
             nchain,
             plot,
             verbose,
+            i,
+            ncases,
+            "../results/",
+            index_names=index_names,
         )
         for i in range(ncases)
     )

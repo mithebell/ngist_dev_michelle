@@ -66,16 +66,13 @@ def sum_counts(ll, c, b1, b2):
     pixb = (ll < b1 + dw / 2.0) & (ll > b1 - dw / 2.0)
     if numpy.any(pixb):
         fracb = ((ll[pixb] + dw / 2.0) - b1) / dw
-        s = s + c[pixb] * fracb
+        s = s + numpy.sum(c[pixb] * fracb)
 
     # Last fractional pixel
     pixr = (ll < b2 + dw / 2.0) & (ll > b2 - dw / 2.0)
     if numpy.any(pixr):
         fracr = (b2 - (ll[pixr] - dw / 2.0)) / dw
-        s = s + c[pixr] * fracr
-
-    #    s = s / (normalise + fracr + fracb )
-    #    print(normalise, fracr, fracb, normalise + fracr + fracb)
+        s = s + numpy.sum(c[pixr] * fracr)
 
     return s
 
@@ -127,17 +124,17 @@ def calc_index(bands, name, ll, counts, plot, plot_dir=None, bin_id=None, run_id
         plt.title(name)
         plt.xlim([minx, maxx])
         plt.ylim([miny, maxy])
-        plt.plot([lb, lr], [c1, c2], "r")
+        dw = ll_w[1] - ll_w[0]
+        plt.plot([bands[2], bands[3]], [c1 * dw, c2 * dw], "r")
         good = (ll_w >= bands[2]) & (ll_w <= bands[3])
-        ynew = numpy.interp(ll_w, [lb, lr], [c1, c2])
+        ynew = numpy.interp(ll_w, [bands[2], bands[3]], [c1 * dw, c2 * dw])
         plt.fill_between(ll_w[good], counts_w[good], ynew[good], facecolor="green")
         for i in range(len(bands)):
             plt.plot([bands[i], bands[i]], [miny, maxy], "k--")
 
         if plot_dir is not None:
             index_plot_dir = os.path.join(plot_dir, name)
-            if not os.path.exists(index_plot_dir):
-                os.makedirs(index_plot_dir)
+            os.makedirs(index_plot_dir, exist_ok=True)
             if run_id is not None and bin_id is not None:
                 filename = f"{run_id}_ls_{name}_bin_{bin_id:04d}.png"
             elif bin_id is not None:
@@ -158,27 +155,29 @@ def calc_index(bands, name, ll, counts, plot, plot_dir=None, bin_id=None, run_id
 # input : ll    - wavelength vector; assumed to be in *linear steps*
 #         flux  - counts as a function of wavelength
 #         noise - noise spectrum
-#         z, z_err - redshift and error (in km/s)
+#         z, z_err - redshift and its error (dimensionless, z = v/c)
 #         lickfile - file listing the index definitions
 #
-# keywords  debug  - more than 0 gives some basic info
-#           plot   - plot spectra
-#           sims   - number of simulations for the errors (default: 100)
+# keywords  plot     - plot spectra (saved to plot_dir if given)
+#           sims     - number of MC simulations for the errors (default: 0)
+#           plot_dir - directory for the index plots (one subfolder per index)
+#           bin_id, run_id - used in the plot filenames
 #
 # output : names       - index names
 #          index       - index values
-#          index_error - index error values
+#          index_error - index error values (std of the MC realisations)
+#          index_noise - MC realisations of each index, shape (n_indices, sims)
 #
 # author : J. Falcon-Barroso
 #
 # version : 1.0  IAC (08/07/16) A re-coding of H. Kuntschner's IDL routine into python
+# version : 1.1  Michelle Ding (Dec 2026): saves plots, returns MC realisations, NumPy 2 fixes
 # ==============================================================================
 def lsindex(ll, flux_in, noise, z, lickfile, plot=0, sims=0, z_err=0,
             plot_dir=None, bin_id=None, run_id=None):
     # Deredshift spectrum to rest wavelength
     dll = (ll) / (z + 1.0)
 
-    # Rebin to linear step
     flux = flux_in
 
     # Read index definition table
@@ -208,9 +207,9 @@ def lsindex(ll, flux_in, noise, z, lickfile, plot=0, sims=0, z_err=0,
             index[k] = numpy.nan
 
     # Calculate errors
-    index_error = numpy.zeros(num_ind, dtype="D")
+    index_error = numpy.zeros(num_ind, dtype=float)
     index_error[:] = numpy.nan
-    index_noise = numpy.zeros([num_ind, sims], dtype="D")
+    index_noise = numpy.zeros([num_ind, sims], dtype=float)
 
     if sims > 0:
         # Create redshift and sigma errors

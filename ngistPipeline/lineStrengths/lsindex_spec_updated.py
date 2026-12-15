@@ -18,7 +18,7 @@ from astropy.io import ascii, fits
 #  NOTE: Input spectra is assumed to be in Angstroms.
 #
 # Jesus Falcon-Barroso, IAC, August 2016
-# Modified to include integral EW calculation, Michelle Ding, Jan 2026
+# Modified to include integral EW calculation, Michelle Ding, Dec 2026
 
 # ===============================================================================
 
@@ -75,7 +75,7 @@ def flux_density_integral(wave_full, flux, wave1, wave2):
         (wave_region > wave1) & (wave_region < wave2)], [flux_at_wave2]])
     
     # Integrate and return average
-    integrated = numpy.trapz(flux_integrate, wave_integrate)
+    integrated = numpy.trapezoid(flux_integrate, wave_integrate)
     return integrated / (wave2 - wave1)
 
 # ==============================================================================
@@ -114,12 +114,11 @@ def calc_index_integral(bands, name, ll, counts, plot, plot_dir=None, bin_id=Non
     # Calculate equivalent width
     if bands[6] == 1.0:
         # Atomic index
-        ind = numpy.trapz(1 - feature_flux / continuum_at_feature, feature_wave)
+        ind = numpy.trapezoid(1 - feature_flux / continuum_at_feature, feature_wave)
     elif bands[6] == 2.0:
         # Molecular index
-        feature_integral = numpy.trapz(feature_flux, feature_wave)
-        continuum_integral = numpy.trapz(continuum_at_feature, feature_wave)
-        ind = -2.5 * numpy.log10(feature_integral / continuum_integral)
+        ind = -2.5 * numpy.log10(numpy.trapezoid(feature_flux / continuum_at_feature, feature_wave) / (bands[3] - bands[2]))
+    
     else:
         ind = numpy.nan
     
@@ -148,19 +147,18 @@ def calc_index_integral(bands, name, ll, counts, plot, plot_dir=None, bin_id=Non
 
         handles, labels_legend = plt.gca().get_legend_handles_labels()
         by_label = dict(zip(labels_legend, handles))
+        unit = "mag" if bands[6] == 2.0 else "$\\AA$"
         plt.legend(by_label.values(), by_label.keys(),
-                title=f"EW = {float(ind):.4f} $\\AA$", loc="lower right")
+                title=f"{name} = {float(ind):.4f} {unit}", loc="lower right")
         
         plt.tight_layout()
         
         # Save or close the figure
         if plot_dir is not None:
-            import os
             
             # Create index-specific subdirectory: plot_dir/INDEX_NAME/
             index_plot_dir = os.path.join(plot_dir, name)
-            if not os.path.exists(index_plot_dir):
-                os.makedirs(index_plot_dir)
+            os.makedirs(index_plot_dir, exist_ok=True)
             
             # Create filename: RUN_ID_ls_INDEX_NAME_bin_XXXX.png
             if run_id is not None and bin_id is not None:
@@ -185,28 +183,29 @@ def calc_index_integral(bands, name, ll, counts, plot, plot_dir=None, bin_id=Non
 # input : ll    - wavelength vector; assumed to be in *linear steps*
 #         flux  - counts as a function of wavelength
 #         noise - noise spectrum
-#         z, z_err - redshift and error (in km/s)
+#         z, z_err - redshift and its error (dimensionless, z = v/c)
 #         lickfile - file listing the index definitions
 #
-# keywords  debug  - more than 0 gives some basic info
-#           plot   - plot spectra
-#           sims   - number of simulations for the errors (default: 100)
+# keywords  plot     - plot spectra (saved to plot_dir if given)
+#           sims     - number of MC simulations for the errors (default: 0)
+#           plot_dir - directory for the index plots (one subfolder per index)
+#           bin_id, run_id - used in the plot filenames
 #
 # output : names       - index names
 #          index       - index values
-#          index_error - index error values
+#          index_error - index error values (std of the MC realisations)
+#          index_noise - MC realisations of each index, shape (n_indices, sims)
 #
-# author : J. Falcon-Barroso
+# author : Michelle Ding based on J. Falcon-Barroso
 #
 # version : 1.0  IAC (08/07/16) A re-coding of H. Kuntschner's IDL routine into python
-# version : 2.0  Modified to include integral-based calculation method
+# version : 2.0  Michelle Ding (Dec 2026): integral-based calculation method
 # ==============================================================================
 def lsindex(ll, flux_in, noise, z, lickfile, plot=0, sims=0, z_err=0,
             plot_dir=None, bin_id=None, run_id=None):
     # Deredshift spectrum to rest wavelength
     dll = (ll) / (z + 1.0)
 
-    # Rebin to linear step
     flux = flux_in
 
     # Read index definition table
@@ -242,9 +241,9 @@ def lsindex(ll, flux_in, noise, z, lickfile, plot=0, sims=0, z_err=0,
             index[k] = numpy.nan
 
     # Calculate errors
-    index_error = numpy.zeros(num_ind, dtype="D")
+    index_error = numpy.zeros(num_ind, dtype=float)
     index_error[:] = numpy.nan
-    index_noise = numpy.zeros([num_ind, sims], dtype="D")
+    index_noise = numpy.zeros([num_ind, sims], dtype=float)
 
     if sims > 0:
         # Create redshift and sigma errors
